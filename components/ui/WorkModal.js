@@ -2,8 +2,10 @@
 import { useEffect, useRef } from "react";
 import Icon from "@/components/ui/Icon";
 import VideoCard from "@/components/ui/VideoCard";
+
 export default function WorkModal({ p, onClose }) {
   const ref = useRef(null);
+
   useEffect(() => {
     ref.current.showModal();
     document.body.style.overflow = "hidden";
@@ -11,13 +13,10 @@ export default function WorkModal({ p, onClose }) {
       document.body.style.overflow = "";
     };
   }, []);
+
   const close = () => ref.current.close();
-  // pause any other video when one starts playing
-  const onPlay = (e) => {
-    ref.current.querySelectorAll("video").forEach((v) => {
-      if (v !== e.target) v.pause();
-    });
-  };
+  const portrait = p.ratio === "9/16";
+
   return (
     <dialog
       ref={ref}
@@ -41,21 +40,29 @@ export default function WorkModal({ p, onClose }) {
             <Icon n="close" size={18} />
           </button>
         </div>
+
         <div className="flex-1 overflow-y-auto p-5">
           <h2 className="text-2xl font-bold uppercase leading-tight md:text-3xl">
             {p.title}
           </h2>
           <p className="mt-3 leading-relaxed text-white/75">{p.brief}</p>
-          <div className="mt-6 grid gap-5">
+
+          <div
+            className={`mt-6 grid gap-5 ${
+              portrait ? "grid-cols-2 items-start sm:grid-cols-3" : ""
+            }`}
+          >
             {p.videos.map((src, i) => (
               <VideoCard
                 key={src}
                 src={src}
                 poster={p.posters[i]}
+                ratio={p.ratio}
                 label={`${p.title} – video ${i + 1}`}
               />
             ))}
           </div>
+
           <a href="#contact" onClick={close} className="btn-p mt-8 w-full">
             Start a similar project
           </a>

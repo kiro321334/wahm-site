@@ -28,7 +28,7 @@ export const filters = [
   "Promo & Ads",
 ];
 
-const p = (dir, title, cat, brief, count, reel = false) => {
+const p = (dir, title, cat, brief, count, ratio = "16/9", reel = false) => {
   const base = `/work/${encodeURIComponent(dir)}`;
   return {
     id: dir,
@@ -36,6 +36,7 @@ const p = (dir, title, cat, brief, count, reel = false) => {
     cat,
     brief,
     count,
+    ratio,
     reel,
     cover: `${base}/cover.jpg`,
     videos: Array.from({ length: count }, (_, i) => `${base}/${i + 1}.mp4`),
@@ -56,6 +57,7 @@ export const projects = [
     "Animation",
     "Character and object animation with polished timing and motion.",
     11,
+    "9/16",
   ),
   p(
     "blender",
@@ -84,6 +86,7 @@ export const projects = [
     "Promo & Ads",
     "High-impact promos and ad spots calibrated for attention and conversion.",
     3,
+    "9/16",
   ),
 ];
 

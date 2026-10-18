@@ -1,22 +1,28 @@
-'use client';
-import { useState } from 'react';
-import Image from 'next/image';
-import Icon from '@/components/ui/Icon';
+"use client";
+import { useState } from "react";
+import Image from "next/image";
+import Icon from "@/components/ui/Icon";
 
-export default function VideoCard({ src, poster, label }) {
+export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
   const [active, setActive] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const start = () => { setActive(true); setLoading(true); };
+  const start = () => {
+    setActive(true);
+    setLoading(true);
+  };
   // أي فيديو يشتغل يوقّف الباقي
   const onPlay = (e) => {
-    document.querySelectorAll('video').forEach((v) => {
+    document.querySelectorAll("video").forEach((v) => {
       if (v !== e.currentTarget) v.pause();
     });
   };
 
   return (
-    <div className="relative aspect-video overflow-hidden rounded-2xl border border-line bg-black">
+    <div
+      style={{ aspectRatio: ratio }}
+      className="relative overflow-hidden rounded-2xl border border-line bg-black"
+    >
       {!active ? (
         <button
           type="button"
@@ -55,7 +61,11 @@ export default function VideoCard({ src, poster, label }) {
         />
       )}
       {loading && (
-        <span role="status" aria-label="Loading video" className="pointer-events-none absolute inset-0 grid place-items-center bg-black/40">
+        <span
+          role="status"
+          aria-label="Loading video"
+          className="pointer-events-none absolute inset-0 grid place-items-center bg-black/40"
+        >
           <span className="h-10 w-10 animate-spin rounded-full border-4 border-white/25 border-t-violet" />
         </span>
       )}

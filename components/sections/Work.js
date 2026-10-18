@@ -54,16 +54,16 @@ export default function Work() {
   const isAll = f === 'All';
   const list = projects.filter((p) => isAll || p.cat === f);
 
-  // لما يختار كاتيجوري: نفرد فيديوهاتها مباشرة
-  const videos = isAll
-    ? []
-    : list.flatMap((p) =>
-        p.videos.map((src, i) => ({
-          src,
-          poster: p.posters[i],
-          label: `${p.title} – video ${i + 1}`,
-        })),
-      );
+const videos = isAll
+  ? []
+  : list.flatMap((p) =>
+      p.videos.map((src, i) => ({
+        src,
+        poster: p.posters[i],
+        ratio: p.ratio,
+        label: `${p.title} – video ${i + 1}`,
+      })),
+    );
 
   const total = isAll ? list.length : videos.length;
   const shownFolders = all ? list : list.slice(0, LIMIT);
