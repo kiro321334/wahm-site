@@ -1,8 +1,10 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
+
 const SRC = "/work/showreel/1.mp4";
 const COVER = "/work/showreel/1.jpg";
-import Image from "next/image";
+
 const fmt = (s) => {
   if (!Number.isFinite(s)) return "00:00";
   const m = Math.floor(s / 60);
@@ -35,13 +37,42 @@ export default function ShowReel() {
   const [loading, setLoading] = useState(false);
   const [muted, setMuted] = useState(false);
   const [started, setStarted] = useState(false);
+  const userPaused = useRef(false);
+
+  // تشغيل تلقائي لما الفيديو يظهر، وإيقاف لما يختفي
+  useEffect(() => {
+    const v = vid.current;
+    if (!v) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) {
+          v.pause();
+          setLoading(false);
+        } else if (v.paused && !userPaused.current) {
+          if (v.currentTime === 0) {
+            v.muted = true;
+            setMuted(true);
+          }
+          v.play().catch(() => setLoading(false));
+        }
+      },
+      { threshold: 0.5 } // يشتغل لما نص الفيديو يبان
+    );
+    observer.observe(v);
+    return () => observer.disconnect();
+  }, []);
+
   const toggle = () => {
     const v = vid.current;
     if (!v) return;
     if (v.paused) {
+      userPaused.current = false;
       setLoading(true);
       v.play()?.catch(() => setLoading(false));
-    } else v.pause();
+    } else {
+      userPaused.current = true;
+      v.pause();
+    }
   };
   const seek = (e) => {
     const v = vid.current;
