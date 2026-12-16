@@ -1,0 +1,1546 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WAHM prism background</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { height: 100%; overflow: hidden; background: #08080c; }
+    .stage { position: fixed; inset: 0; opacity: 0; animation: fade 1.6s .2s ease forwards; }
+    .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #fx { mix-blend-mode: screen; }
+    @keyframes fade { to { opacity: 1; } }
+  </style>
+</head>
+<body>
+    <div class="stage" aria-hidden="true">
+      <canvas id="gl"></canvas>
+      <canvas id="fx"></canvas>
+    </div>
+
+  <script type="module">
+    /**
+     * 3D Glass Prism & Dispersion Light Engine
+     * Glass geometry, analytic studio environment, and refraction/reflection shaders
+     * ported from vercel-labs/vgpu (MIT License, Copyright (c) Vercel, Inc.),
+     * apps/docs/app/[lang]/(home)/components/prism-background.
+     */
+    import * as THREE from 'three';
+
+    const stage = document.querySelector('.stage');
+    const glCanvas = document.getElementById('gl');
+    const fxCanvas = document.getElementById('fx');
+
+    const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reducedMotion = reducedMotionQuery.matches;
+    reducedMotionQuery.addEventListener?.('change', (e) => {
+      reducedMotion = e.matches;
+    });
+
+    const isSoftwareGl = (() => {
+      try {
+        const probe = document.createElement('canvas').getContext('webgl2');
+        if (!probe) return false;
+        const ext = probe.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+        const gpu = String(probe.getParameter(param));
+        probe.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return false;
+      }
+    })();
+
+    const NUM_WAVELENGTHS = 72;
+    const WL_MIN = 410;
+    const WL_MAX = 695;
+
+    function spectrumApprox(wl) {
+      let r = 0, g = 0, b = 0;
+      if (wl < 440) {
+        r = (440 - wl) / (440 - 380);
+        b = 1;
+      } else if (wl < 490) {
+        g = (wl - 440) / (490 - 440);
+        b = 1;
+      } else if (wl < 510) {
+        g = 1;
+        b = (510 - wl) / (510 - 490);
+      } else if (wl < 580) {
+        r = (wl - 510) / (580 - 510);
+        g = 1;
+      } else if (wl < 645) {
+        r = 1;
+        g = (645 - wl) / (645 - 580);
+      } else {
+        r = 1;
+      }
+      let factor = 1;
+      if (wl < 422) factor = 0.38 + 0.62 * ((wl - WL_MIN) / (422 - WL_MIN));
+      else if (wl > 665) factor = 0.38 + 0.62 * ((WL_MAX - wl) / (WL_MAX - 665));
+      return [
+        Math.pow(Math.max(0, r * factor), 0.82),
+        Math.pow(Math.max(0, g * factor), 0.82),
+        Math.pow(Math.max(0, b * factor), 0.82),
+      ];
+    }
+
+    const wavelengths = (() => {
+      const raw = [];
+      let sumR = 0, sumG = 0, sumB = 0;
+      for (let i = 0; i < NUM_WAVELENGTHS; i++) {
+        const nm = WL_MIN + (WL_MAX - WL_MIN) * (i / (NUM_WAVELENGTHS - 1));
+        const um = nm / 1000;
+        const ior = 1.2 + 0.1 / (um * um);
+        const [r, g, b] = spectrumApprox(nm);
+        sumR += r;
+        sumG += g;
+        sumB += b;
+        raw.push({ index: i, ior, r, g, b });
+      }
+      return raw.map((w) => {
+        const wr = w.r / sumR;
+        const wg = w.g / sumG;
+        const wb = w.b / sumB;
+        const weight = Math.max(wr, wg, wb, 1e-6);
+        return {
+          index: w.index,
+          ior: w.ior,
+          weight,
+          vividR: Math.round(Math.min(1, w.r * 1.06) * 255),
+          vividG: Math.round(Math.min(1, w.g * 1.06) * 255),
+          vividB: Math.round(Math.min(1, w.b * 1.06) * 255),
+          coreR: Math.round((wr / weight) * 255),
+          coreG: Math.round((wg / weight) * 255),
+          coreB: Math.round((wb / weight) * 255),
+        };
+      });
+    })();
+
+    const NUM_MOTES = 70;
+    const motes = Array.from({ length: NUM_MOTES }, (_, i) => {
+      const f = (n) => n - Math.floor(n);
+      const r1 = f(Math.sin(i * 12.9898 + 1.23) * 43758.5453);
+      const r2 = f(Math.sin(i * 78.233 + 4.56) * 29432.1731);
+      const r3 = f(Math.sin(i * 39.425 + 7.89) * 19283.6519);
+      const r4 = f(Math.sin(i * 93.171 + 2.71) * 51827.9123);
+      return {
+        u0: r1,
+        speed: 0.016 + r2 * 0.032,
+        spread: (r3 * 2 - 1) * (0.35 + 0.65 * r4),
+        radius: 0.5 + r4 * 1.1,
+        twinkleFreq: 1.1 + r2 * 2.6,
+        twinklePhase: r1 * Math.PI * 2,
+        driftFreq: 0.45 + r3 * 0.9,
+        driftPhase: r4 * Math.PI * 2,
+      };
+    });
+
+    const lightCanvas = document.createElement('canvas');
+    const lightCtx = lightCanvas.getContext('2d');
+    const fxCtx = fxCanvas.getContext('2d');
+
+    const supportsCanvasFilter = (() => {
+      try {
+        const tc = document.createElement('canvas');
+        tc.width = 6;
+        tc.height = 6;
+        const tctx = tc.getContext('2d');
+        if (!tctx || typeof tctx.filter !== 'string') return false;
+        tctx.filter = 'blur(1px)';
+        if (tctx.filter !== 'blur(1px)') return false;
+        tctx.fillStyle = '#fff';
+        tctx.fillRect(3, 3, 1, 1);
+        return tctx.getImageData(2, 3, 1, 1).data[3] > 0;
+      } catch {
+        return false;
+      }
+    })();
+
+    const blurBuffers = supportsCanvasFilter
+      ? null
+      : [1 / 16, 1 / 6, 1 / 2].map((scale) => {
+          const c = document.createElement('canvas');
+          return { scale, canvas: c, ctx: c.getContext('2d') };
+        });
+
+    const W_NORM = [
+      [-1.0, 1.0],
+      [-0.34, -0.94],
+      [-0.07, -0.22],
+      [0.27, -1.0],
+      [1.0, 1.0],
+      [0.65, 0.76],
+      [0.19, -0.5],
+      [0.0, -0.02],
+      [0.21, 0.47],
+      [0.17, 0.56],
+      [-0.27, 0.56],
+      [-0.12, 0.16],
+      [-0.29, -0.34],
+      [-0.65, 0.76],
+    ];
+    const NUM_W_EDGES = W_NORM.length;
+    const RIGHT_OUTER_EDGE = 3;
+    const W_ASPECT = 1.894;
+
+    const layout = {
+      W: 1,
+      H: 1,
+      dpr: 1,
+      lightDpr: 1,
+      mobile: false,
+      S: 300,
+      hw: 198,
+      hh: 105,
+      cx: 600,
+      cy: 400,
+      diag: 1000,
+      far: 1500,
+      verts: W_NORM.map(() => [0, 0]),
+      normals: W_NORM.map(() => [0, 0]),
+      edges: W_NORM.map(() => [0, 0, 0]),
+    };
+
+    function wMeshData(S, mobile) {
+      const hw = S * (mobile ? 0.6 : 0.66);
+      const hh = hw / W_ASPECT;
+      const depth = S * (0.28 / 0.57);
+      const halfDepth = depth * 0.5;
+      const fillet = S * (0.008 / 0.57);
+      const concaveFillet = fillet * 1.4;
+      const cornerSegs = 5;
+      const bevelSegs = 4;
+      const edgeSegs = 12;
+      const thetaMax = Math.PI * 0.5 - 0.06;
+      const sinThetaMax = Math.sin(thetaMax);
+
+      const pts = W_NORM.map(([nx, ny]) => [nx * hw, ny * hh]);
+      const N_POLY = pts.length;
+
+      const edgeDir = [];
+      const edgeOutN = [];
+      const polyEdges = [];
+      const polyVerts = [];
+
+      for (let i = 0; i < N_POLY; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % N_POLY];
+        const ex = b[0] - a[0];
+        const ey = b[1] - a[1];
+        const len2 = ex * ex + ey * ey;
+        const len = Math.sqrt(len2);
+        const ux = ex / len;
+        const uy = ey / len;
+        edgeDir.push([ux, uy]);
+        // CCW in (+X, +Y): outward normal is (+uy, -ux)
+        const onx = uy;
+        const ony = -ux;
+        edgeOutN.push([onx, ony]);
+        polyVerts.push(new THREE.Vector2(a[0], a[1]));
+        polyEdges.push(new THREE.Vector4(onx, ony, ex / len2, ey / len2));
+      }
+
+      const cornerSpecs = [];
+      for (let i = 0; i < N_POLY; i++) {
+        const prev = (i - 1 + N_POLY) % N_POLY;
+        const p = pts[i];
+        const e0 = edgeDir[prev];
+        const e1 = edgeDir[i];
+        const n0 = edgeOutN[prev];
+        const n1 = edgeOutN[i];
+        const cross = e0[0] * e1[1] - e0[1] * e1[0];
+        const convex = cross > 0;
+
+        let bx = n0[0] + n1[0];
+        let by = n0[1] + n1[1];
+        const bLen = Math.hypot(bx, by) || 1;
+        bx /= bLen;
+        by /= bLen;
+        const miter = 1 / Math.max(0.18, bx * n0[0] + by * n0[1]);
+
+        const rCorner = convex ? fillet : concaveFillet;
+        const sign = convex ? -1 : 1;
+        const cx = p[0] + sign * rCorner * miter * bx;
+        const cy = p[1] + sign * rCorner * miter * by;
+
+        const a0 = Math.atan2(n0[1], n0[0]);
+        let dAng = Math.atan2(n0[0] * n1[1] - n0[1] * n1[0], n0[0] * n1[0] + n0[1] * n1[1]);
+        if (convex && dAng < 0) dAng += Math.PI * 2;
+        if (!convex && dAng > 0) dAng -= Math.PI * 2;
+
+        cornerSpecs.push({ convex, cx, cy, a0, dAng, rCorner, n0, n1 });
+      }
+
+      const contour = [];
+      for (let i = 0; i < N_POLY; i++) {
+        const cur = cornerSpecs[i];
+        const nxt = cornerSpecs[(i + 1) % N_POLY];
+
+        for (let s = 0; s < cornerSegs; s++) {
+          const ang = cur.a0 + cur.dAng * (s / cornerSegs);
+          contour.push({
+            convex: cur.convex,
+            cx: cur.cx,
+            cy: cur.cy,
+            rCorner: cur.rCorner,
+            nx: Math.cos(ang),
+            ny: Math.sin(ang),
+          });
+        }
+
+        const startX = cur.convex
+          ? cur.cx + cur.rCorner * cur.n1[0]
+          : cur.cx - cur.rCorner * cur.n1[0];
+        const startY = cur.convex
+          ? cur.cy + cur.rCorner * cur.n1[1]
+          : cur.cy - cur.rCorner * cur.n1[1];
+        const endX = nxt.convex
+          ? nxt.cx + nxt.rCorner * nxt.n0[0]
+          : nxt.cx - nxt.rCorner * nxt.n0[0];
+        const endY = nxt.convex
+          ? nxt.cy + nxt.rCorner * nxt.n0[1]
+          : nxt.cy - nxt.rCorner * nxt.n0[1];
+
+        const fnx = edgeOutN[i][0];
+        const fny = edgeOutN[i][1];
+        for (let e = 0; e < edgeSegs; e++) {
+          const t = e / edgeSegs;
+          contour.push({
+            convex: true,
+            cx: startX + (endX - startX) * t - fillet * fnx,
+            cy: startY + (endY - startY) * t - fillet * fny,
+            rCorner: fillet,
+            nx: fnx,
+            ny: fny,
+          });
+        }
+      }
+
+      function contourPosAt(p, cosT) {
+        if (p.convex) {
+          const r = p.rCorner - fillet * (1 - cosT);
+          return [p.cx + r * p.nx, p.cy + r * p.ny];
+        }
+        const r = p.rCorner + fillet * (1 - cosT);
+        return [p.cx - r * p.nx, p.cy - r * p.ny];
+      }
+
+      const N = contour.length;
+      const sideRingSpecs = [];
+      for (let j = 0; j <= bevelSegs; j++) {
+        const theta = thetaMax * (1 - j / bevelSegs);
+        sideRingSpecs.push({
+          cosT: Math.cos(theta),
+          sinZ: -Math.sin(theta),
+          z: -(halfDepth - fillet + fillet * (Math.sin(theta) / sinThetaMax)),
+        });
+      }
+      for (let j = 0; j <= bevelSegs; j++) {
+        const theta = thetaMax * (j / bevelSegs);
+        sideRingSpecs.push({
+          cosT: Math.cos(theta),
+          sinZ: Math.sin(theta),
+          z: halfDepth - fillet + fillet * (Math.sin(theta) / sinThetaMax),
+        });
+      }
+
+      const numSideRings = sideRingSpecs.length;
+      const capCos = Math.cos(thetaMax);
+      const capPts2D = [];
+      for (let i = 0; i < N; i++) {
+        const [x, y] = contourPosAt(contour[i], capCos);
+        capPts2D.push(new THREE.Vector2(x, y));
+      }
+      const capTris = THREE.ShapeUtils.triangulateShape(capPts2D, []);
+
+      const totalVerts = (numSideRings + 2) * N;
+      const vertexData = new Float32Array(totalVerts * 6);
+      let vPtr = 0;
+      const pushV = (px, py, pz, nx, ny, nz) => {
+        const b = vPtr * 6;
+        vertexData[b] = px;
+        vertexData[b + 1] = py;
+        vertexData[b + 2] = pz;
+        vertexData[b + 3] = nx;
+        vertexData[b + 4] = ny;
+        vertexData[b + 5] = nz;
+        return vPtr++;
+      };
+
+      const backCapStart = vPtr;
+      for (let i = 0; i < N; i++) {
+        pushV(capPts2D[i].x, capPts2D[i].y, -halfDepth, 0, 0, -1);
+      }
+
+      const sideRingsStart = vPtr;
+      for (let rIdx = 0; rIdx < numSideRings; rIdx++) {
+        const spec = sideRingSpecs[rIdx];
+        for (let i = 0; i < N; i++) {
+          const p = contour[i];
+          const [px, py] = contourPosAt(p, spec.cosT);
+          pushV(px, py, spec.z, p.nx * spec.cosT, p.ny * spec.cosT, spec.sinZ);
+        }
+      }
+
+      const frontCapStart = vPtr;
+      for (let i = 0; i < N; i++) {
+        pushV(capPts2D[i].x, capPts2D[i].y, halfDepth, 0, 0, 1);
+      }
+
+      const totalTris = capTris.length * 2 + (numSideRings - 1) * 2 * N;
+      const indices = new Uint16Array(totalTris * 3);
+      let iPtr = 0;
+
+      for (let t = 0; t < capTris.length; t++) {
+        const tri = capTris[t];
+        indices[iPtr++] = backCapStart + tri[0];
+        indices[iPtr++] = backCapStart + tri[2];
+        indices[iPtr++] = backCapStart + tri[1];
+      }
+
+      for (let rIdx = 0; rIdx < numSideRings - 1; rIdx++) {
+        const rowA = sideRingsStart + rIdx * N;
+        const rowB = sideRingsStart + (rIdx + 1) * N;
+        for (let i = 0; i < N; i++) {
+          const next = (i + 1) % N;
+          const a0 = rowA + i, a1 = rowA + next;
+          const b0 = rowB + i, b1 = rowB + next;
+          indices[iPtr++] = a0; indices[iPtr++] = a1; indices[iPtr++] = b0;
+          indices[iPtr++] = a1; indices[iPtr++] = b1; indices[iPtr++] = b0;
+        }
+      }
+
+      for (let t = 0; t < capTris.length; t++) {
+        const tri = capTris[t];
+        indices[iPtr++] = frontCapStart + tri[0];
+        indices[iPtr++] = frontCapStart + tri[1];
+        indices[iPtr++] = frontCapStart + tri[2];
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      const interleaved = new THREE.InterleavedBuffer(vertexData, 6);
+      geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(interleaved, 3, 0));
+      geometry.setAttribute('normal', new THREE.InterleavedBufferAttribute(interleaved, 3, 3));
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      geometry.computeBoundingSphere();
+
+      return { geometry, polyVerts, polyEdges, halfDepth };
+    }
+
+    const GLSL_COLOR = /* glsl */ `
+      vec3 srgbToLinear(vec3 srgb) {
+        bvec3 c = lessThanEqual(srgb, vec3(0.04045));
+        return mix(pow((srgb + 0.055) / 1.055, vec3(2.4)), srgb / 12.92, vec3(c));
+      }
+      vec3 linearToSrgb(vec3 lin) {
+        lin = max(lin, vec3(0.0));
+        bvec3 c = lessThanEqual(lin, vec3(0.0031308));
+        return mix(1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055, lin * 12.92, vec3(c));
+      }
+    `;
+
+    const GLSL_OPTICS = /* glsl */ `
+      const float IOR = 1.645;
+      const float F0 = ((IOR - 1.0) / (IOR + 1.0)) * ((IOR - 1.0) / (IOR + 1.0));
+      const float REFLECTION_STRENGTH = 2.14;
+      uniform vec2 uPolyVerts[14];
+      uniform vec4 uPolyEdges[14];
+      uniform float uHalfDepth;
+      uniform vec3 uAbsorption;
+
+      float schlickFresnel(float cosTheta) {
+        float m = clamp(1.0 - cosTheta, 0.0, 1.0);
+        float m2 = m * m;
+        return F0 + (1.0 - F0) * (m2 * m2 * m);
+      }
+
+      float studioPanel(vec3 d, vec3 panelDir, vec2 halfSize, float feather) {
+        vec3 fwd = normalize(panelDir);
+        float z = dot(d, fwd);
+        if (z <= 0.04) return 0.0;
+        vec3 upRef = abs(fwd.y) > 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        vec3 rgt = normalize(cross(upRef, fwd));
+        vec3 up = cross(fwd, rgt);
+        vec2 uv = vec2(dot(d, rgt), dot(d, up)) / z;
+        vec2 q = abs(uv) - halfSize;
+        float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+        return 1.0 - smoothstep(-feather * 0.4, feather, sdf);
+      }
+
+      vec3 sampleStudio(vec3 dir) {
+        vec3 d = normalize(dir);
+        float backWall = smoothstep(0.25, -0.85, d.z);
+        float floorAmt = smoothstep(0.05, -0.85, d.y);
+        vec3 c = vec3(0.0042, 0.0044, 0.005) * mix(1.0, 0.35, backWall);
+        c += vec3(0.007, 0.0072, 0.008) * floorAmt;
+        c += vec3(0.82, 0.84, 0.88) * 0.011 * studioPanel(d, vec3(-0.82, 0.08, 0.57), vec2(1.35, 1.1), 0.22);
+        c += vec3(1.0, 0.97, 0.91) * 0.22 * studioPanel(d, vec3(0.0, -0.707, 0.707), vec2(0.38, 0.62), 0.18);
+        c += vec3(0.76, 0.88, 1.0) * 20.0 * studioPanel(d, vec3(0.612, 0.354, 0.707), vec2(0.5, 0.16), 0.035);
+        c = c / (vec3(1.0) + c);
+        c = pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+        c = srgbToLinear(c);
+        return c * 2.3;
+      }
+
+      void marchToPlane(vec3 pos, vec3 dir, int excludeIdx, out int hitIdx, out float hitT, out vec3 hitNormal) {
+        hitIdx = -1;
+        hitT = 1e9;
+        hitNormal = vec3(0.0, 0.0, 1.0);
+        float minT = excludeIdx < 0 ? 0.0 : 1e-3;
+
+        if (excludeIdx != 14 && dir.z > 1e-5) {
+          float t = (uHalfDepth - pos.z) / dir.z;
+          if (t >= minT && t < hitT) {
+            hitT = t;
+            hitIdx = 14;
+            hitNormal = vec3(0.0, 0.0, 1.0);
+          }
+        }
+        if (excludeIdx != 15 && dir.z < -1e-5) {
+          float t = (-uHalfDepth - pos.z) / dir.z;
+          if (t >= minT && t < hitT) {
+            hitT = t;
+            hitIdx = 15;
+            hitNormal = vec3(0.0, 0.0, -1.0);
+          }
+        }
+
+        for (int k = 0; k < 14; k++) {
+          if (k == excludeIdx) continue;
+          vec2 n = uPolyEdges[k].xy;
+          float denom = dot(n, dir.xy);
+          if (denom > 1e-5) {
+            float t = dot(n, uPolyVerts[k] - pos.xy) / denom;
+            if (t >= minT && t < hitT) {
+              vec2 hitXY = pos.xy + dir.xy * t;
+              float s = dot(hitXY - uPolyVerts[k], uPolyEdges[k].zw);
+              if (s >= -0.04 && s <= 1.04) {
+                hitT = t;
+                hitIdx = k;
+                hitNormal = vec3(n, 0.0);
+              }
+            }
+          }
+        }
+
+        if (hitIdx < 0) {
+          hitT = uHalfDepth * 0.5;
+        }
+        hitT = max(hitT, 0.0);
+      }
+
+      int closestPlaneIndex(vec3 outwardN) {
+        int best = outwardN.z >= 0.0 ? 14 : 15;
+        float bestDot = abs(outwardN.z);
+        for (int k = 0; k < 14; k++) {
+          float d = dot(uPolyEdges[k].xy, outwardN.xy);
+          if (d > bestDot) { bestDot = d; best = k; }
+        }
+        return best;
+      }
+    `;
+
+    const QUAD_VERT = /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = position.xy * 0.5 + 0.5;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `;
+
+    const BG_BLEND_FRAG = /* glsl */ `
+      precision highp float;
+      uniform sampler2D uLightTex;
+      varying vec2 vUv;
+      ${GLSL_COLOR}
+      void main() {
+        vec3 bgSrgb = vec3(8.0 / 255.0, 8.0 / 255.0, 12.0 / 255.0);
+        vec4 lt = texture2D(uLightTex, vUv);
+        vec3 screenSrgb = 1.0 - (1.0 - bgSrgb) * (1.0 - clamp(lt.rgb * lt.a, 0.0, 1.0));
+        gl_FragColor = vec4(srgbToLinear(screenSrgb), 1.0);
+      }
+    `;
+
+    const COPY_TO_SCREEN_FRAG = /* glsl */ `
+      precision highp float;
+      uniform sampler2D uSceneTex;
+      varying vec2 vUv;
+      ${GLSL_COLOR}
+      void main() {
+        gl_FragColor = vec4(linearToSrgb(texture2D(uSceneTex, vUv).rgb), 1.0);
+      }
+    `;
+
+    const PRISM_VERT = /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `;
+
+    const GLASS_BACK_FRAG = /* glsl */ `
+      precision highp float;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      ${GLSL_COLOR}
+      ${GLSL_OPTICS}
+
+      vec3 traceInnerExit(vec3 startPos, vec3 startDir, int startExclude) {
+        vec3 p = startPos;
+        vec3 d = startDir;
+        int excl = startExclude;
+        float totalDist = 0.0;
+        for (int b = 0; b < 3; b++) {
+          int hitIdx; float hitT; vec3 hitOutN;
+          marchToPlane(p, d, excl, hitIdx, hitT, hitOutN);
+          if (hitIdx < 0) break;
+          p += d * hitT;
+          totalDist += hitT;
+          vec3 refr = refract(d, -hitOutN, IOR);
+          if (length(refr) > 0.0) {
+            float exitF = schlickFresnel(clamp(dot(refr, hitOutN), 0.0, 1.0));
+            return sampleStudio(refr) * (1.0 - exitF) * exp(-uAbsorption * totalDist);
+          }
+          d = reflect(d, -hitOutN);
+          excl = hitIdx;
+        }
+        return sampleStudio(d) * exp(-uAbsorption * totalDist) * 0.35;
+      }
+
+      void main() {
+        vec3 outN = normalize(vWorldNormal);
+        vec3 inN = -outN;
+        vec3 I = normalize(vWorldPos - cameraPosition);
+        int startPlane = closestPlaneIndex(outN);
+
+        vec3 primaryExit = refract(I, inN, IOR);
+        bool escaped = false;
+        float primaryFresnel = 1.0;
+
+        if (length(primaryExit) > 0.0) {
+          escaped = true;
+          primaryFresnel = schlickFresnel(clamp(dot(primaryExit, outN), 0.0, 1.0));
+        } else {
+          vec3 p = vWorldPos;
+          vec3 d = reflect(I, inN);
+          int excl = startPlane;
+          for (int b = 0; b < 3; b++) {
+            int hitIdx; float hitT; vec3 hitOutN;
+            marchToPlane(p, d, excl, hitIdx, hitT, hitOutN);
+            if (hitIdx < 0) break;
+            p += d * hitT;
+            if (length(refract(d, -hitOutN, IOR)) > 0.0) break;
+            d = reflect(d, -hitOutN);
+            excl = hitIdx;
+          }
+        }
+
+        vec3 env = traceInnerExit(vWorldPos, reflect(I, inN), startPlane);
+        float weight = escaped ? primaryFresnel : 1.0;
+        gl_FragColor = vec4(env * REFLECTION_STRENGTH * weight, weight);
+      }
+    `;
+
+    const GLASS_FRONT_FRAG = /* glsl */ `
+      precision highp float;
+      uniform sampler2D uSceneTex;
+      uniform mat4 uViewProj;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      ${GLSL_COLOR}
+      ${GLSL_OPTICS}
+
+      vec3 softShoulder(vec3 x) {
+        vec3 over = max(x - 0.8, vec3(0.0));
+        return min(x, vec3(0.8)) + 0.2 * (over / (0.2 + over));
+      }
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 I = -V;
+        float facing = clamp(dot(V, N), 0.0, 1.0);
+        float F = schlickFresnel(facing);
+
+        vec3 env = sampleStudio(reflect(I, N));
+        vec3 reflected = env * REFLECTION_STRENGTH;
+
+        vec3 refrDir = refract(I, N, 1.0 / IOR);
+        int hitIdx; float hitT; vec3 hitOutN;
+        marchToPlane(vWorldPos, refrDir, -1, hitIdx, hitT, hitOutN);
+        vec3 exitPos = vWorldPos + refrDir * hitT;
+
+        vec4 clip = uViewProj * vec4(exitPos, 1.0);
+        vec2 uv = clamp(clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5, vec2(0.001), vec2(0.999));
+        vec3 transmitted = texture2D(uSceneTex, uv).rgb * exp(-uAbsorption * hitT);
+
+        float lum = dot(env, vec3(0.2126, 0.7152, 0.0722));
+        float panelFactor = smoothstep(0.5, 0.82, lum) * (0.65 + 0.35 * pow(1.0 - facing, 1.5));
+        vec3 panelHighlight = clamp(reflected * 0.4, vec3(0.0), vec3(0.7)) * panelFactor;
+
+        vec3 color = softShoulder(transmitted * (1.0 - F) + reflected * F + panelHighlight);
+        gl_FragColor = vec4(linearToSrgb(color), 1.0);
+      }
+    `;
+
+    let webglAvailable = false;
+    let renderer = null;
+    let camera = null;
+    let rt = null;
+    let lightTex = null;
+    let bgScene = null;
+    let copyScene = null;
+    let backScene = null;
+    let frontScene = null;
+    let orthoCam = null;
+    let backMesh = null;
+    let frontMesh = null;
+    let prismGeometry = null;
+    let fallbackCtx = null;
+
+    const uPolyVertsShared = Array.from({ length: NUM_W_EDGES }, () => new THREE.Vector2());
+    const uPolyEdgesShared = Array.from({ length: NUM_W_EDGES }, () => new THREE.Vector4());
+    const uHalfDepthShared = { value: 100 };
+    const uAbsorptionShared = new THREE.Vector3(1, 1, 0.54);
+    const uViewProjMatrix = new THREE.Matrix4();
+
+    try {
+      const gl2 = glCanvas.getContext('webgl2', {
+        antialias: !isSoftwareGl,
+        alpha: false,
+        powerPreference: 'high-performance',
+      });
+      if (gl2) {
+        renderer = new THREE.WebGLRenderer({
+          canvas: glCanvas,
+          context: gl2,
+          antialias: !isSoftwareGl,
+          powerPreference: 'high-performance',
+        });
+        renderer.autoClear = false;
+        renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+        renderer.toneMapping = THREE.NoToneMapping;
+
+        fxCanvas.style.display = 'none';
+
+        lightTex = new THREE.CanvasTexture(fxCanvas);
+        lightTex.minFilter = THREE.LinearFilter;
+        lightTex.magFilter = THREE.LinearFilter;
+        lightTex.generateMipmaps = false;
+        lightTex.colorSpace = THREE.NoColorSpace;
+
+        const canHalfFloat =
+          renderer.extensions.has('EXT_color_buffer_float') ||
+          renderer.extensions.has('EXT_color_buffer_half_float');
+
+        rt = new THREE.WebGLRenderTarget(2, 2, {
+          type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          depthBuffer: true,
+          stencilBuffer: false,
+        });
+
+        camera = new THREE.PerspectiveCamera(48, 1, 10, 8000);
+        orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+        const quadGeo = new THREE.PlaneGeometry(2, 2);
+
+        bgScene = new THREE.Scene();
+        bgScene.add(
+          new THREE.Mesh(
+            quadGeo,
+            new THREE.ShaderMaterial({
+              uniforms: { uLightTex: { value: lightTex } },
+              vertexShader: QUAD_VERT,
+              fragmentShader: BG_BLEND_FRAG,
+              depthTest: false,
+              depthWrite: false,
+            })
+          )
+        );
+
+        copyScene = new THREE.Scene();
+        copyScene.add(
+          new THREE.Mesh(
+            quadGeo,
+            new THREE.ShaderMaterial({
+              uniforms: { uSceneTex: { value: rt.texture } },
+              vertexShader: QUAD_VERT,
+              fragmentShader: COPY_TO_SCREEN_FRAG,
+              depthTest: false,
+              depthWrite: false,
+            })
+          )
+        );
+
+        const backMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uPolyVerts: { value: uPolyVertsShared },
+            uPolyEdges: { value: uPolyEdgesShared },
+            uHalfDepth: uHalfDepthShared,
+            uAbsorption: { value: uAbsorptionShared },
+          },
+          vertexShader: PRISM_VERT,
+          fragmentShader: GLASS_BACK_FRAG,
+          side: THREE.BackSide,
+          depthTest: true,
+          depthWrite: true,
+          transparent: true,
+          blending: THREE.CustomBlending,
+          blendEquation: THREE.AddEquation,
+          blendSrc: THREE.OneFactor,
+          blendDst: THREE.OneMinusSrcAlphaFactor,
+        });
+
+        const frontMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uSceneTex: { value: rt.texture },
+            uViewProj: { value: uViewProjMatrix },
+            uPolyVerts: { value: uPolyVertsShared },
+            uPolyEdges: { value: uPolyEdgesShared },
+            uHalfDepth: uHalfDepthShared,
+            uAbsorption: { value: uAbsorptionShared },
+          },
+          vertexShader: PRISM_VERT,
+          fragmentShader: GLASS_FRONT_FRAG,
+          side: THREE.FrontSide,
+          depthTest: true,
+          depthWrite: true,
+        });
+
+        prismGeometry = new THREE.BufferGeometry();
+        backMesh = new THREE.Mesh(prismGeometry, backMat);
+        frontMesh = new THREE.Mesh(prismGeometry, frontMat);
+        backMesh.frustumCulled = false;
+        frontMesh.frustumCulled = false;
+
+        backScene = new THREE.Scene();
+        backScene.add(backMesh);
+
+        frontScene = new THREE.Scene();
+        frontScene.add(frontMesh);
+
+        webglAvailable = true;
+      }
+    } catch {
+      webglAvailable = false;
+    }
+
+    if (!webglAvailable) {
+      fxCanvas.style.display = 'block';
+      fallbackCtx = glCanvas.getContext('2d');
+    }
+
+    let camDistance = 1000;
+
+    function updateLayout() {
+      const rect = stage.getBoundingClientRect();
+      const W = Math.max(1, Math.round(rect.width));
+      const H = Math.max(1, Math.round(rect.height));
+      const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = isSoftwareGl ? 1 : rawDpr;
+      const mobile = W < 820;
+      const lightDpr = mobile ? Math.min(dpr, 1.5) : dpr;
+
+      layout.W = W;
+      layout.H = H;
+      layout.dpr = dpr;
+      layout.lightDpr = lightDpr;
+      layout.mobile = mobile;
+      layout.diag = Math.hypot(W, H);
+      layout.far = layout.diag * 1.5;
+
+      // W في النص: ديسكتوب فوق الكلام، موبايل في نص المساحة
+      layout.S = mobile ? Math.min(W * 0.72, H * 0.85, 400) : Math.min(W * 0.36, H * 0.5);
+      layout.cx = W * 0.5;
+      layout.cy = H * (mobile ? 0.5 : 0.34);
+
+      layout.hw = layout.S * (mobile ? 0.6 : 0.66);
+      layout.hh = layout.hw / W_ASPECT;
+      for (let i = 0; i < NUM_W_EDGES; i++) {
+        layout.verts[i][0] = layout.cx + W_NORM[i][0] * layout.hw;
+        layout.verts[i][1] = layout.cy - W_NORM[i][1] * layout.hh;
+      }
+      for (let i = 0; i < NUM_W_EDGES; i++) {
+        const a = layout.verts[i];
+        const b = layout.verts[(i + 1) % NUM_W_EDGES];
+        const ex = b[0] - a[0];
+        const ey = b[1] - a[1];
+        const len2 = ex * ex + ey * ey;
+        const len = Math.sqrt(len2);
+        // CW in y-down space: outward normal is (-ey, +ex) / len
+        layout.normals[i][0] = -ey / len;
+        layout.normals[i][1] = ex / len;
+        layout.edges[i][0] = ex / len2;
+        layout.edges[i][1] = ey / len2;
+        layout.edges[i][2] = len;
+      }
+
+      const lw = Math.max(1, Math.round(W * lightDpr));
+      const lh = Math.max(1, Math.round(H * lightDpr));
+      lightCanvas.width = lw;
+      lightCanvas.height = lh;
+      fxCanvas.width = lw;
+      fxCanvas.height = lh;
+
+      if (blurBuffers) {
+        for (const b of blurBuffers) {
+          b.canvas.width = Math.max(2, Math.round(lw * b.scale));
+          b.canvas.height = Math.max(2, Math.round(lh * b.scale));
+        }
+      }
+
+      if (webglAvailable) {
+        renderer.setPixelRatio(dpr);
+        renderer.setSize(W, H, false);
+        rt.setSize(Math.max(1, Math.round(W * dpr)), Math.max(1, Math.round(H * dpr)));
+
+        camDistance = (H * 0.5) / Math.tan((24 * Math.PI) / 180);
+        camera.aspect = W / H;
+        camera.near = Math.max(1, camDistance * 0.1);
+        camera.far = camDistance * 4;
+        camera.setViewOffset(W, H, W * 0.5 - layout.cx, H * 0.5 - layout.cy, W, H);
+        camera.updateProjectionMatrix();
+
+        const { geometry, polyVerts, polyEdges, halfDepth } = wMeshData(layout.S, mobile);
+        if (prismGeometry) prismGeometry.dispose();
+        prismGeometry = geometry;
+        backMesh.geometry = prismGeometry;
+        frontMesh.geometry = prismGeometry;
+
+        for (let k = 0; k < NUM_W_EDGES; k++) {
+          uPolyVertsShared[k].copy(polyVerts[k]);
+          uPolyEdgesShared[k].copy(polyEdges[k]);
+        }
+        uHalfDepthShared.value = halfDepth;
+        const scalePerPx = 0.57 / layout.S;
+        uAbsorptionShared.set(scalePerPx, scalePerPx, 0.54 * scalePerPx);
+      } else if (fallbackCtx) {
+        glCanvas.width = Math.max(1, Math.round(W * dpr));
+        glCanvas.height = Math.max(1, Math.round(H * dpr));
+      }
+    }
+
+    let resizeTimer = 0;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(updateLayout, 60);
+    });
+
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(updateLayout);
+    }
+
+    const aim = [0.46, 0.48];
+    const aimTarget = [0.46, 0.48];
+    const orbit = [0, 0];
+    const orbitTarget = [0, 0];
+    let lastPointerTime = -1e9;
+
+    function handleStageInput(clientX, clientY) {
+      const rect = stage.getBoundingClientRect();
+      const frame = window.frameElement?.getBoundingClientRect();
+      if (frame) { clientX -= frame.left; clientY -= frame.top; }
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      const ny = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+      aimTarget[0] = ny;
+      aimTarget[1] = nx;
+      if (!layout.mobile) {
+        orbitTarget[0] = nx * 2 - 1;
+        orbitTarget[1] = ny * 2 - 1;
+      } else {
+        orbitTarget[0] = 0;
+        orbitTarget[1] = 0;
+      }
+      lastPointerTime = performance.now();
+    }
+
+    const host = window.parent;
+    host.addEventListener('pointermove', (e) => {
+      if (e.isPrimary) handleStageInput(e.clientX, e.clientY);
+    }, { passive: true });
+
+    host.addEventListener('pointerdown', (e) => {
+      if (e.isPrimary) handleStageInput(e.clientX, e.clientY);
+    }, { passive: true });
+
+    host.addEventListener('touchmove', (e) => {
+      if (e.touches && e.touches.length > 0) {
+        handleStageInput(e.touches[0].clientX, e.touches[0].clientY);
+      }
+    }, { passive: true });
+
+    document.addEventListener('mouseleave', () => {
+      orbitTarget[0] = 0;
+      orbitTarget[1] = 0;
+    });
+
+    window.addEventListener('blur', () => {
+      orbitTarget[0] = 0;
+      orbitTarget[1] = 0;
+    });
+
+    function projectPoint(px, py, out) {
+      if (!webglAvailable) {
+        out[0] = px;
+        out[1] = py;
+        return;
+      }
+      const x = px - layout.cx;
+      const y = layout.cy - py;
+      const e = uViewProjMatrix.elements;
+      const clipX = e[0] * x + e[4] * y + e[12];
+      const clipY = e[1] * x + e[5] * y + e[13];
+      const clipW = e[3] * x + e[7] * y + e[15];
+      const invW = 1 / Math.max(clipW, 1e-4);
+      out[0] = (clipX * invW * 0.5 + 0.5) * layout.W;
+      out[1] = (-clipY * invW * 0.5 + 0.5) * layout.H;
+    }
+
+    function lampForIncidence(normY, normX) {
+      const deg = normY <= 0.5
+        ? -75 + 35 * (normY / 0.5)
+        : -40 + 50 * ((normY - 0.5) / 0.5);
+      const rad = (deg * Math.PI) / 180;
+      const inX = -layout.normals[RIGHT_OUTER_EDGE][0];
+      const inY = -layout.normals[RIGHT_OUTER_EDGE][1];
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+      const dirX = inX * cosA - inY * sinA;
+      const dirY = inX * sinA + inY * cosA;
+
+      // Edge 3 goes bottom-right (v3) -> top-right (v4); flip t so normX=0 is upper, 1 is lower
+      const t = 0.78 - 0.58 * normX;
+      const vStart = layout.verts[RIGHT_OUTER_EDGE];
+      const vEnd = layout.verts[(RIGHT_OUTER_EDGE + 1) % NUM_W_EDGES];
+      const entryX = vStart[0] + (vEnd[0] - vStart[0]) * t;
+      const entryY = vStart[1] + (vEnd[1] - vStart[1]) * t;
+      return {
+        sourceX: entryX - dirX * layout.far,
+        sourceY: entryY - dirY * layout.far,
+        entryX,
+        entryY,
+        dirX,
+        dirY,
+      };
+    }
+
+    function fresnelAndRefract(dirX, dirY, nX, nY, n1, n2) {
+      const cosI = Math.min(1, Math.max(0, -(dirX * nX + dirY * nY)));
+      const eta = n1 / n2;
+      const sin2T = eta * eta * (1 - cosI * cosI);
+      const reflX = dirX + 2 * cosI * nX;
+      const reflY = dirY + 2 * cosI * nY;
+
+      if (sin2T >= 1) {
+        return { F: 1, tir: true, reflX, reflY, refrX: 0, refrY: 0 };
+      }
+
+      const cosT = Math.sqrt(1 - sin2T);
+      const rs = (n1 * cosI - n2 * cosT) / (n1 * cosI + n2 * cosT);
+      const rp = (n1 * cosT - n2 * cosI) / (n1 * cosT + n2 * cosI);
+      const F = 0.5 * (rs * rs + rp * rp);
+
+      const factor = eta * cosI - cosT;
+      const refrX = eta * dirX + factor * nX;
+      const refrY = eta * dirY + factor * nY;
+      const invLen = 1 / Math.hypot(refrX, refrY);
+      return { F, tir: false, reflX, reflY, refrX: refrX * invLen, refrY: refrY * invLen };
+    }
+
+    function intersectWPolygon(ox, oy, dx, dy, inside, ignoreEdge) {
+      let hitFace = -1;
+      let minT = 1e9;
+      for (let e = 0; e < NUM_W_EDGES; e++) {
+        if (e === ignoreEdge) continue;
+        const nx = layout.normals[e][0];
+        const ny = layout.normals[e][1];
+        const denom = dx * nx + dy * ny;
+        if (inside ? denom > 1e-8 : denom < -1e-8) {
+          const vx = layout.verts[e][0];
+          const vy = layout.verts[e][1];
+          const t = ((vx - ox) * nx + (vy - oy) * ny) / denom;
+          if (t > 1e-3 && t < minT) {
+            const hx = ox + dx * t;
+            const hy = oy + dy * t;
+            const s = (hx - vx) * layout.edges[e][0] + (hy - vy) * layout.edges[e][1];
+            if (s >= -0.008 && s <= 1.008) {
+              minT = t;
+              hitFace = e;
+            }
+          }
+        }
+      }
+      return { hitFace, t: minT };
+    }
+
+    function traceAllWavelengths(lamp) {
+      const groups = new Map();
+      const glintMap = new Map();
+
+      const addSeg = (key, inside, finite, face, seg) => {
+        let g = groups.get(key);
+        if (!g) {
+          g = { inside, finite, face, segments: [] };
+          groups.set(key, g);
+        }
+        g.segments.push(seg);
+      };
+
+      const addGlint = (key, face, x, y, w) => {
+        let gl = glintMap.get(key);
+        if (!gl) {
+          gl = { face, sumX: 0, sumY: 0, sumW: 0 };
+          glintMap.set(key, gl);
+        }
+        gl.sumX += x * w;
+        gl.sumY += y * w;
+        gl.sumW += w;
+      };
+
+      function traceRay(ox, oy, dx, dy, energy, inside, lastFace, pathKey, depth, wl) {
+        if (depth > 8) return;
+        const hit = intersectWPolygon(ox, oy, dx, dy, inside, lastFace);
+
+        if (hit.hitFace < 0) {
+          if (!inside) {
+            addSeg(`${pathKey}O`, false, false, lastFace, {
+              wlIndex: wl.index,
+              x0: ox,
+              y0: oy,
+              x1: ox + dx * layout.far,
+              y1: oy + dy * layout.far,
+              energy,
+            });
+          }
+          return;
+        }
+
+        const hitFace = hit.hitFace;
+        const hx = ox + dx * hit.t;
+        const hy = oy + dy * hit.t;
+        const segKey = `${pathKey}>${hitFace}`;
+
+        addSeg(segKey, inside, true, hitFace, {
+          wlIndex: wl.index,
+          x0: ox,
+          y0: oy,
+          x1: hx,
+          y1: hy,
+          energy,
+        });
+        addGlint(segKey, hitFace, hx, hy, energy * wl.weight);
+
+        if (depth >= 8) return;
+
+        const outNx = layout.normals[hitFace][0];
+        const outNy = layout.normals[hitFace][1];
+        const oppNx = inside ? -outNx : outNx;
+        const oppNy = inside ? -outNy : outNy;
+        const n1 = inside ? wl.ior : 1.0;
+        const n2 = inside ? 1.0 : wl.ior;
+
+        const split = fresnelAndRefract(dx, dy, oppNx, oppNy, n1, n2);
+
+        const tEnergy = energy * (1 - split.F);
+        if (!split.tir && tEnergy > 0.06) {
+          traceRay(
+            hx,
+            hy,
+            split.refrX,
+            split.refrY,
+            tEnergy,
+            !inside,
+            hitFace,
+            `${pathKey}T${hitFace}`,
+            depth + 1,
+            wl
+          );
+        }
+
+        const rEnergy = energy * split.F;
+        if (rEnergy > (inside ? 0.12 : 0.18)) {
+          traceRay(
+            hx,
+            hy,
+            split.reflX,
+            split.reflY,
+            rEnergy,
+            inside,
+            hitFace,
+            `${pathKey}R${hitFace}`,
+            depth + 1,
+            wl
+          );
+        }
+      }
+
+      const outN0x = layout.normals[RIGHT_OUTER_EDGE][0];
+      const outN0y = layout.normals[RIGHT_OUTER_EDGE][1];
+
+      for (let i = 0; i < NUM_WAVELENGTHS; i++) {
+        const wl = wavelengths[i];
+        const split = fresnelAndRefract(lamp.dirX, lamp.dirY, outN0x, outN0y, 1.0, wl.ior);
+
+        if (split.F > 0.12) {
+          addSeg('R0', false, false, RIGHT_OUTER_EDGE, {
+            wlIndex: wl.index,
+            x0: lamp.entryX,
+            y0: lamp.entryY,
+            x1: lamp.entryX + split.reflX * layout.far,
+            y1: lamp.entryY + split.reflY * layout.far,
+            energy: split.F,
+          });
+        }
+
+        const tEnergy = 1 - split.F;
+        if (!split.tir && tEnergy > 0.06) {
+          traceRay(lamp.entryX, lamp.entryY, split.refrX, split.refrY, tEnergy, true, RIGHT_OUTER_EDGE, 'T5', 1, wl);
+        }
+      }
+
+      const glints = [{ face: RIGHT_OUTER_EDGE, x: lamp.entryX, y: lamp.entryY, strength: 1.0 }];
+      for (const gl of glintMap.values()) {
+        if (gl.sumW > 0.03) {
+          glints.push({
+            face: gl.face,
+            x: gl.sumX / gl.sumW,
+            y: gl.sumY / gl.sumW,
+            strength: Math.min(1, gl.sumW * 0.42),
+          });
+        }
+      }
+
+      return { groups, glints };
+    }
+
+    const pA0 = [0, 0], pA1 = [0, 0], pB0 = [0, 0], pB1 = [0, 0], pTmp0 = [0, 0], pTmp1 = [0, 0];
+
+    function drawLightCanvas(lamp, traced, timeSec) {
+      const { lightDpr, mobile, S } = layout;
+      lightCtx.setTransform(1, 0, 0, 1, 0, 0);
+      lightCtx.clearRect(0, 0, lightCanvas.width, lightCanvas.height);
+
+      lightCtx.setTransform(lightDpr, 0, 0, lightDpr, 0, 0);
+      lightCtx.globalCompositeOperation = 'lighter';
+      lightCtx.lineCap = 'round';
+      lightCtx.lineJoin = 'round';
+
+      const beamScale = mobile ? 0.8 : 1.0;
+
+      projectPoint(lamp.sourceX, lamp.sourceY, pTmp0);
+      projectPoint(lamp.entryX, lamp.entryY, pTmp1);
+
+      lightCtx.beginPath();
+      lightCtx.moveTo(pTmp0[0], pTmp0[1]);
+      lightCtx.lineTo(pTmp1[0], pTmp1[1]);
+      lightCtx.strokeStyle = 'rgba(255,255,255,0.3)';
+      lightCtx.lineWidth = 12 * beamScale;
+      lightCtx.stroke();
+
+      lightCtx.beginPath();
+      lightCtx.moveTo(pTmp0[0], pTmp0[1]);
+      lightCtx.lineTo(pTmp1[0], pTmp1[1]);
+      lightCtx.strokeStyle = 'rgba(255,255,255,1)';
+      lightCtx.lineWidth = 4.5 * beamScale;
+      lightCtx.stroke();
+
+      const maxBeamVisible = layout.diag * 0.68;
+      const perpX = -lamp.dirY;
+      const perpY = lamp.dirX;
+      const animT = reducedMotion ? 0 : timeSec;
+
+      for (let i = 0; i < NUM_MOTES; i++) {
+        const m = motes[i];
+        let u = (m.u0 - animT * m.speed) % 1;
+        if (u < 0) u += 1;
+        const distFromPrism = 6 + u * maxBeamVisible;
+        const spreadWidth = 5 + u * (S * 0.22);
+        const wobble = Math.sin(animT * m.driftFreq + m.driftPhase) * 3.2;
+        const offset = m.spread * spreadWidth + wobble;
+
+        projectPoint(
+          lamp.entryX - lamp.dirX * distFromPrism + perpX * offset,
+          lamp.entryY - lamp.dirY * distFromPrism + perpY * offset,
+          pTmp0
+        );
+
+        const twinkle = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(animT * m.twinkleFreq + m.twinklePhase));
+        const endFade = Math.min(1, u * 14) * Math.min(1, (1 - u) * 8);
+        const alpha = twinkle * 0.75 * endFade;
+        if (alpha <= 0.01) continue;
+
+        lightCtx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+        lightCtx.beginPath();
+        lightCtx.arc(pTmp0[0], pTmp0[1], m.radius, 0, Math.PI * 2);
+        lightCtx.fill();
+      }
+
+      for (const group of traced.groups.values()) {
+        const segs = group.segments;
+        const count = segs.length;
+        if (count === 0) continue;
+
+        for (let i = 0; i < count - 1; i++) {
+          const a = segs[i];
+          const b = segs[i + 1];
+          if (b.wlIndex !== a.wlIndex + 1) continue;
+
+          projectPoint(a.x0, a.y0, pA0);
+          projectPoint(a.x1, a.y1, pA1);
+          projectPoint(b.x0, b.y0, pB0);
+          projectPoint(b.x1, b.y1, pB1);
+
+          const wl = wavelengths[a.wlIndex];
+          const avgEnergy = 0.5 * (a.energy + b.energy);
+
+          lightCtx.beginPath();
+          lightCtx.moveTo(pA0[0], pA0[1]);
+          lightCtx.lineTo(pA1[0], pA1[1]);
+          lightCtx.lineTo(pB1[0], pB1[1]);
+          lightCtx.lineTo(pB0[0], pB0[1]);
+          lightCtx.closePath();
+
+          if (group.finite) {
+            const alpha = Math.min(1, avgEnergy * (group.inside ? 0.5 : 0.62));
+            lightCtx.fillStyle = `rgba(${wl.vividR},${wl.vividG},${wl.vividB},${alpha.toFixed(4)})`;
+          } else {
+            const baseA = Math.min(1, avgEnergy * 0.78);
+            const grad = lightCtx.createLinearGradient(
+              0.5 * (pA0[0] + pB0[0]),
+              0.5 * (pA0[1] + pB0[1]),
+              0.5 * (pA1[0] + pB1[0]),
+              0.5 * (pA1[1] + pB1[1])
+            );
+            const rgb = `${wl.vividR},${wl.vividG},${wl.vividB}`;
+            grad.addColorStop(0, `rgba(${rgb},${baseA.toFixed(4)})`);
+            grad.addColorStop(0.3, `rgba(${rgb},${(baseA * 0.75).toFixed(4)})`);
+            grad.addColorStop(0.7, `rgba(${rgb},${(baseA * 0.25).toFixed(4)})`);
+            grad.addColorStop(1, `rgba(${rgb},0)`);
+            lightCtx.fillStyle = grad;
+          }
+          lightCtx.fill();
+        }
+
+        lightCtx.lineWidth = (group.finite ? 4 : 3.4) * beamScale;
+        for (let i = 0; i < count; i++) {
+          const seg = segs[i];
+          const wl = wavelengths[seg.wlIndex];
+          const alpha = Math.min(1, wl.weight * seg.energy * 2.2);
+          if (alpha <= 0.002) continue;
+
+          projectPoint(seg.x0, seg.y0, pA0);
+          projectPoint(seg.x1, seg.y1, pA1);
+
+          lightCtx.beginPath();
+          lightCtx.moveTo(pA0[0], pA0[1]);
+          lightCtx.lineTo(pA1[0], pA1[1]);
+
+          const rgb = `${wl.coreR},${wl.coreG},${wl.coreB}`;
+          if (group.finite) {
+            lightCtx.strokeStyle = `rgba(${rgb},${alpha.toFixed(4)})`;
+          } else {
+            const grad = lightCtx.createLinearGradient(pA0[0], pA0[1], pA1[0], pA1[1]);
+            grad.addColorStop(0, `rgba(${rgb},${alpha.toFixed(4)})`);
+            grad.addColorStop(0.3, `rgba(${rgb},${(alpha * 0.75).toFixed(4)})`);
+            grad.addColorStop(0.7, `rgba(${rgb},${(alpha * 0.25).toFixed(4)})`);
+            grad.addColorStop(1, `rgba(${rgb},0)`);
+            lightCtx.strokeStyle = grad;
+          }
+          lightCtx.stroke();
+        }
+      }
+
+      const glintRadius = Math.max(8, 0.2 * S);
+      for (const gl of traced.glints) {
+        const vStart = layout.verts[gl.face];
+        const vEnd = layout.verts[(gl.face + 1) % NUM_W_EDGES];
+        projectPoint(vStart[0], vStart[1], pA0);
+        projectPoint(vEnd[0], vEnd[1], pA1);
+        projectPoint(gl.x, gl.y, pTmp0);
+
+        const grad = lightCtx.createRadialGradient(pTmp0[0], pTmp0[1], 0, pTmp0[0], pTmp0[1], glintRadius);
+        grad.addColorStop(0, `rgba(255,255,255,${(0.95 * gl.strength).toFixed(3)})`);
+        grad.addColorStop(0.4, `rgba(255,255,255,${(0.32 * gl.strength).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+
+        lightCtx.beginPath();
+        lightCtx.moveTo(pA0[0], pA0[1]);
+        lightCtx.lineTo(pA1[0], pA1[1]);
+        lightCtx.strokeStyle = grad;
+        lightCtx.lineWidth = 2;
+        lightCtx.stroke();
+
+        lightCtx.fillStyle = `rgba(255,255,255,${(0.95 * gl.strength).toFixed(3)})`;
+        lightCtx.beginPath();
+        lightCtx.arc(pTmp0[0], pTmp0[1], 2.6, 0, Math.PI * 2);
+        lightCtx.fill();
+      }
+
+      const fw = fxCanvas.width;
+      const fh = fxCanvas.height;
+      fxCtx.setTransform(1, 0, 0, 1, 0, 0);
+      fxCtx.globalCompositeOperation = 'source-over';
+      fxCtx.globalAlpha = 1;
+      fxCtx.filter = 'none';
+      fxCtx.clearRect(0, 0, fw, fh);
+      fxCtx.globalCompositeOperation = 'lighter';
+
+      if (supportsCanvasFilter) {
+        const passes = [
+          { blur: 34 * lightDpr, alpha: 0.6 },
+          { blur: 12 * lightDpr, alpha: 0.9 },
+          { blur: 3.2 * lightDpr, alpha: 1.0 },
+        ];
+        for (const p of passes) {
+          fxCtx.filter = `blur(${p.blur.toFixed(1)}px)`;
+          fxCtx.globalAlpha = p.alpha;
+          fxCtx.drawImage(lightCanvas, 0, 0, fw, fh);
+        }
+        fxCtx.filter = 'none';
+        fxCtx.globalAlpha = 1;
+      } else if (blurBuffers) {
+        const alphas = [0.6, 0.9, 1.0];
+        fxCtx.imageSmoothingEnabled = true;
+        for (let i = 0; i < blurBuffers.length; i++) {
+          const b = blurBuffers[i];
+          b.ctx.clearRect(0, 0, b.canvas.width, b.canvas.height);
+          b.ctx.imageSmoothingEnabled = true;
+          b.ctx.drawImage(lightCanvas, 0, 0, b.canvas.width, b.canvas.height);
+          fxCtx.globalAlpha = alphas[i];
+          fxCtx.drawImage(b.canvas, 0, 0, fw, fh);
+        }
+        fxCtx.globalAlpha = 1;
+      }
+
+      if (!webglAvailable && fallbackCtx) {
+        fallbackCtx.setTransform(1, 0, 0, 1, 0, 0);
+        fallbackCtx.clearRect(0, 0, glCanvas.width, glCanvas.height);
+        fallbackCtx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
+        fallbackCtx.beginPath();
+        fallbackCtx.moveTo(layout.verts[0][0], layout.verts[0][1]);
+        for (let i = 1; i < NUM_W_EDGES; i++) {
+          fallbackCtx.lineTo(layout.verts[i][0], layout.verts[i][1]);
+        }
+        fallbackCtx.closePath();
+        fallbackCtx.strokeStyle = 'rgba(255,255,255,0.16)';
+        fallbackCtx.lineWidth = 1;
+        fallbackCtx.stroke();
+      }
+    }
+
+    updateLayout();
+    let prevNow = performance.now();
+
+    function afterSoftwareDraw(cb) {
+      if (!webglAvailable) {
+        window.setTimeout(cb, 80);
+        return;
+      }
+      const gl = renderer.getContext();
+      const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+      gl.flush();
+      if (!sync) {
+        window.setTimeout(cb, 80);
+        return;
+      }
+      const poll = () => {
+        const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          window.setTimeout(poll, 5);
+        } else {
+          gl.deleteSync(sync);
+          window.setTimeout(cb, 80);
+        }
+      };
+      window.setTimeout(poll, 5);
+    }
+
+    function renderFrame(now) {
+      const dt = Math.min(0.1, Math.max(0.001, (now - prevNow) / 1000));
+      prevNow = now;
+
+      if (!reducedMotion && now - lastPointerTime > 6000) {
+        const ang = (now / 1000) * ((Math.PI * 2) / 18);
+        aimTarget[1] = 0.5 + 0.34 * Math.cos(ang);
+        aimTarget[0] = 0.5 + 0.34 * Math.sin(ang);
+        orbitTarget[0] = 0;
+        orbitTarget[1] = 0;
+      }
+
+      const frames = dt * 60;
+      const lampEase = 1 - Math.pow(1 - 0.12, frames);
+      const camEase = 1 - Math.pow(1 - 0.08, frames);
+
+      aim[0] += (aimTarget[0] - aim[0]) * lampEase;
+      aim[1] += (aimTarget[1] - aim[1]) * lampEase;
+      orbit[0] += (orbitTarget[0] - orbit[0]) * camEase;
+      orbit[1] += (orbitTarget[1] - orbit[1]) * camEase;
+
+      if (webglAvailable) {
+        const maxOrbitRad = (3.5 * Math.PI) / 180;
+        const yaw = -orbit[0] * maxOrbitRad;
+        const pitch = orbit[1] * maxOrbitRad;
+        const cosP = Math.cos(pitch);
+        camera.position.set(
+          camDistance * Math.sin(yaw) * cosP,
+          camDistance * Math.sin(pitch),
+          camDistance * Math.cos(yaw) * cosP
+        );
+        camera.lookAt(0, 0, 0);
+        camera.updateMatrixWorld(true);
+        uViewProjMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      }
+
+      // وقّف الرسم لما الـ hero يخرج من الشاشة
+      const box = window.frameElement?.getBoundingClientRect();
+      if (box && box.bottom < 0) {
+        window.setTimeout(() => requestAnimationFrame(renderFrame), 200);
+        return;
+      }
+
+      const lamp = lampForIncidence(aim[0], aim[1]);
+      const traced = traceAllWavelengths(lamp);
+      drawLightCanvas(lamp, traced, now / 1000);
+
+      if (webglAvailable) {
+        lightTex.needsUpdate = true;
+
+        renderer.setRenderTarget(rt);
+        renderer.clear(true, true, false);
+        renderer.render(bgScene, orthoCam);
+        renderer.render(backScene, camera);
+
+        renderer.setRenderTarget(null);
+        renderer.clear(true, true, false);
+        renderer.render(copyScene, orthoCam);
+        renderer.render(frontScene, camera);
+      }
+
+      if (isSoftwareGl) {
+        afterSoftwareDraw(() => renderFrame(performance.now()));
+      } else {
+        requestAnimationFrame(renderFrame);
+      }
+    }
+
+    requestAnimationFrame(renderFrame);
+  </script>
+</body>
+</html>
