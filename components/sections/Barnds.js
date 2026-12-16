@@ -36,6 +36,16 @@ const CLIENTS = [
     platform: "TikTok",
     url: "https://www.tiktok.com/@m.ghandour1?lang=ar",
   },
+    {
+    name: "Mohammad Youssef,
+    platform: "YouTube",
+    url: "https://www.youtube.com/@MohammadYousseff"
+  },
+  {
+    name: "triforcegg",
+    platform: "instgram",
+    url: "https://www.instagram.com/triforcegg/",
+  },
 ].map((c, i) => ({ ...c, avatar: `/brands/${i + 1}.jpeg` }));
 
 function initials(name) {
