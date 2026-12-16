@@ -1,18 +1,58 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Icon from "@/components/ui/Icon";
 
 export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
   const [active, setActive] = useState(false);
+  const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
+  const box = useRef(null);
+  const vid = useRef(null);
+  const inView = useRef(false);
+  const userPaused = useRef(false);
+  const wantSound = useRef(false);
+
+  // نعرف الكارت ظاهر على الشاشة ولا لأ
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        inView.current = entry.isIntersecting;
+        setVisible(entry.isIntersecting);
+      },
+      { threshold: 0.6 }
+    );
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, []);
+
+  // شغّل لما يظهر، ووقّف لما يختفي
+  useEffect(() => {
+    if (!visible) {
+      vid.current?.pause();
+      return;
+    }
+    if (!active) {
+      setActive(true);
+      return;
+    }
+    const v = vid.current;
+    if (!v || !v.paused || userPaused.current) return;
+    v.muted = !wantSound.current;
+    v.play().catch(() => setLoading(false));
+  }, [visible, active]);
 
   const start = () => {
+    wantSound.current = true;
+    inView.current = true;
+    setVisible(true);
     setActive(true);
     setLoading(true);
   };
-  // أي فيديو يشتغل يوقّف الباقي
-  const onPlay = (e) => {
+
+  // الفيديو اللي صوته شغال بس هو اللي يوقّف الباقي
+  const pauseOthers = (e) => {
+    if (e.currentTarget.muted) return;
     document.querySelectorAll("video").forEach((v) => {
       if (v !== e.currentTarget) v.pause();
     });
@@ -20,6 +60,7 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
 
   return (
     <div
+      ref={box}
       style={{ aspectRatio: ratio }}
       className="relative overflow-hidden rounded-2xl border border-line bg-black"
     >
@@ -45,18 +86,29 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
         </button>
       ) : (
         <video
+          ref={vid}
           src={src}
           poster={poster}
           controls
-          autoPlay
+          loop
           playsInline
-          preload="auto"
+          preload="metadata"
           aria-label={label}
           onWaiting={() => setLoading(true)}
           onPlaying={() => setLoading(false)}
-          onPause={() => setLoading(false)}
+          onPlay={(e) => {
+            userPaused.current = false;
+            pauseOthers(e);
+          }}
+          onPause={() => {
+            setLoading(false);
+            // لو وقف وهو ظاهر يبقى الزائر اللي وقّفه
+            if (inView.current) userPaused.current = true;
+          }}
+          onVolumeChange={(e) => {
+            if (!e.currentTarget.paused) pauseOthers(e);
+          }}
           onError={() => setLoading(false)}
-          onPlay={onPlay}
           className="h-full w-full object-cover"
         />
       )}
