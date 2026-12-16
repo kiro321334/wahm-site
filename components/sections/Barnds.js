@@ -39,11 +39,11 @@ const CLIENTS = [
     {
     name: "Mohammad Youssef,
     platform: "YouTube",
-    url: "https://www.youtube.com/@MohammadYousseff"
+    url: "https://www.youtube.com/@MohammadYousseff"و
   },
   {
     name: "triforcegg",
-    platform: "instgram",
+    platform: "Instgram",
     url: "https://www.instagram.com/triforcegg/",
   },
 ].map((c, i) => ({ ...c, avatar: `/brands/${i + 1}.jpeg` }));
