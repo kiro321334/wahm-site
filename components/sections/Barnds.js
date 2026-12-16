@@ -37,14 +37,14 @@ const CLIENTS = [
     url: "https://www.tiktok.com/@m.ghandour1?lang=ar",
   },
   {
-    name: "Mohammad Youssef",
-    platform: "YouTube",
-    url: "https://www.youtube.com/@MohammadYousseff",
-  },
-  {
     name: "triforcegg",
     platform: "Instagram",
     url: "https://www.instagram.com/triforcegg/",
+  },
+    {
+    name: "Mohammad Youssef",
+    platform: "YouTube",
+    url: "https://www.youtube.com/@MohammadYousseff",
   },
 ].map((c, i) => ({ ...c, avatar: `/brands/${i + 1}.jpeg` }));
 
