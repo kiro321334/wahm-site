@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Image from 'next/image';
 import { projects, filters } from '@/data/content';
@@ -11,12 +11,7 @@ const LIMIT = 6;
 
 function Folder({ p, onOpen }) {
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(p)}
-      aria-label={`Open folder: ${p.title}`}
-      className="group relative block w-full text-left"
-    >
+    <button type="button" onClick={() => onOpen(p)} aria-label={`Open folder: ${p.title}`} className="group relative block w-full text-left">
       <span className="relative block aspect-[4/3]">
         <span className="absolute left-0 top-0 h-7 w-2/5 rounded-t-xl border border-b-0 border-line bg-violet/80" />
         <span className="absolute inset-x-0 bottom-0 top-5 overflow-hidden rounded-2xl rounded-tl-none border border-line bg-panel">
@@ -33,9 +28,7 @@ function Folder({ p, onOpen }) {
         <span className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-3 rounded-b-2xl border border-line bg-black/60 px-4 py-3 backdrop-blur-md">
           <span className="min-w-0">
             <span className="block truncate font-bold leading-snug">{p.title}</span>
-            <span className="text-xs text-mute">
-              {p.count} {p.count === 1 ? 'video' : 'videos'}
-            </span>
+            <span className="text-xs text-mute">{p.count} {p.count === 1 ? 'video' : 'videos'}</span>
           </span>
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-violet text-white transition group-hover:scale-110">
             <Icon n="play" size={16} fill />
@@ -75,7 +68,7 @@ export default function Work() {
       ([entry]) => {
         if (entry.isIntersecting) setCount((c) => c + LIMIT);
       },
-      { rootMargin: '200px' }
+      { rootMargin: '200px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
