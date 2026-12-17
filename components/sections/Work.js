@@ -48,27 +48,38 @@ function Folder({ p, onOpen }) {
 
 export default function Work() {
   const [f, setF] = useState('All');
-  const [all, setAll] = useState(false);
+  const [count, setCount] = useState(LIMIT);
   const [open, setOpen] = useState(null);
+  const more = useRef(null);
 
   const isAll = f === 'All';
   const list = projects.filter((p) => isAll || p.cat === f);
-
-const videos = isAll
-  ? []
-  : list.flatMap((p) =>
-      p.videos.map((src, i) => ({
-        src,
-        poster: p.posters[i],
-        ratio: p.ratio,
-        label: `${p.title} – video ${i + 1}`,
-      })),
-    );
+  const videos = isAll
+    ? []
+    : list.flatMap((p) =>
+        p.videos.map((src, i) => ({
+          src,
+          poster: p.posters[i],
+          ratio: p.ratio,
+          label: `${p.title} – video ${i + 1}`,
+        })),
+      );
 
   const total = isAll ? list.length : videos.length;
-  const shownFolders = all ? list : list.slice(0, LIMIT);
-  const shownVideos = all ? videos : videos.slice(0, LIMIT);
   const unit = isAll ? 'folders' : 'videos';
+
+  useEffect(() => {
+    const el = more.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setCount((c) => c + LIMIT);
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [count, total]);
 
   return (
     <section id="work" className="bg-[#0d0d12] px-5 py-14">
@@ -86,26 +97,20 @@ const videos = isAll
               role="tab"
               aria-selected={f === k}
               className="chip"
-              onClick={() => { setF(k); setAll(false); }}
+              onClick={() => { setF(k); setCount(LIMIT); }}
             >
               {k}
             </button>
           ))}
         </div>
 
-        <div className="mt-8 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-8 grid items-start gap-6 md:grid-cols-2 lg:grid-cols-3">
           {isAll
-            ? shownFolders.map((p) => <Folder key={p.id} p={p} onOpen={setOpen} />)
-            : shownVideos.map((v) => <VideoCard key={v.src} {...v} />)}
+            ? list.slice(0, count).map((p) => <Folder key={p.id} p={p} onOpen={setOpen} />)
+            : videos.slice(0, count).map((v) => <VideoCard key={v.src} {...v} />)}
         </div>
 
-        {total > LIMIT && (
-          <div className="mt-6 text-center">
-            <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="btn-o mx-auto max-w-[16rem]">
-              {all ? 'Show less' : `View more (${total - LIMIT} ${unit})`}
-            </button>
-          </div>
-        )}
+        {count < total && <div ref={more} className="h-1" />}
         {open && <WorkModal p={open} onClose={() => setOpen(null)} />}
       </div>
     </section>
