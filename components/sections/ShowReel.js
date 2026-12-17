@@ -93,8 +93,8 @@ export default function ShowReel() {
   const pct = dur ? (cur / dur) * 100 : 0;
 
   return (
-    <section id="reel" className="bg-[#0a0a0f] px-5 py-14">
-      <div className="mx-auto max-w-5xl">
+<section id="reel" className="bg-[#0a0a0f] px-3 py-14 md:px-6">
+  <div className="mx-auto max-w-[1600px]">
         <p className="eyebrow">Showreel</p>
         <div
           ref={box}
