@@ -1,6 +1,6 @@
 import { heroStats } from '@/data/content';
 
-function Stats({ className }: { className: string }) {
+function Stats({ className }) {
   return (
     <dl className={`grid-cols-3 divide-x divide-line ${className}`}>
       {heroStats.map(([v, l]) => (
@@ -17,7 +17,6 @@ export default function Hero() {
   return (
     <section className="relative flex h-svh min-h-[660px] flex-col pt-16">
       <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col md:max-w-none md:justify-center">
-        {/* خلفية الأنيميشن */}
         <div className="relative min-h-[200px] flex-1 overflow-hidden bg-[#08080c] md:absolute md:inset-x-0 md:bottom-0 md:top-16 md:min-h-0">
           <iframe
             src="/prism.html"
