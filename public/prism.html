@@ -865,9 +865,10 @@
       layout.diag = Math.hypot(W, H);
       layout.far = layout.diag * 1.5;
 
-     layout.S = mobile ? Math.min(W * 0.8, H * 0.95, 400) : Math.min(W * 0.32, H * 0.55);
-layout.cx = W * (mobile ? 0.5 : 0.7);
-layout.cy = H * (mobile ? 0.5 : 0.46);
+      // W في النص: ديسكتوب فوق الكلام، موبايل في نص المساحة
+      layout.S = mobile ? Math.min(W * 0.8, H * 0.95, 400) : Math.min(W * 0.32, H * 0.55);
+      layout.cx = W * (mobile ? 0.5 : 0.7);
+      layout.cy = H * (mobile ? 0.5 : 0.46);
 
       layout.hw = layout.S * (mobile ? 0.6 : 0.66);
       layout.hh = layout.hw / W_ASPECT;
