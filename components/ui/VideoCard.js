@@ -7,13 +7,13 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
   const [active, setActive] = useState(false);
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [size, setSize] = useState(null);
   const box = useRef(null);
   const vid = useRef(null);
   const inView = useRef(false);
   const userPaused = useRef(false);
   const wantSound = useRef(false);
 
-  // نعرف الكارت ظاهر على الشاشة ولا لأ
   useEffect(() => {
     const observer = new IntersectionObserver(
       ([entry]) => {
@@ -26,7 +26,6 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
     return () => observer.disconnect();
   }, []);
 
-  // شغّل لما يظهر، ووقّف لما يختفي
   useEffect(() => {
     if (!visible) {
       vid.current?.pause();
@@ -50,7 +49,6 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
     setLoading(true);
   };
 
-  // الفيديو اللي صوته شغال بس هو اللي يوقّف الباقي
   const pauseOthers = (e) => {
     if (e.currentTarget.muted) return;
     document.querySelectorAll("video").forEach((v) => {
@@ -61,22 +59,21 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
   return (
     <div
       ref={box}
-      style={{ aspectRatio: ratio }}
-      className="relative overflow-hidden rounded-2xl border border-line bg-black"
+      style={{ aspectRatio: size || ratio }}
+      className="relative w-full self-start overflow-hidden rounded-2xl border border-line bg-black"
     >
       {!active ? (
-        <button
-          type="button"
-          onClick={start}
-          aria-label={`Play ${label}`}
-          className="group absolute inset-0"
-        >
+        <button type="button" onClick={start} aria-label={`Play ${label}`} className="group absolute inset-0">
           <Image
             src={poster}
             alt={label}
             fill
             loading="lazy"
             sizes="(min-width:1024px) 33vw, (min-width:768px) 50vw, 100vw"
+            onLoad={(e) => {
+              const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+              setSize(`${w} / ${h}`);
+            }}
             className="object-cover transition duration-500 group-hover:scale-105"
           />
           <span className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
@@ -94,6 +91,10 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
           playsInline
           preload="metadata"
           aria-label={label}
+          onLoadedMetadata={(e) => {
+            const { videoWidth: w, videoHeight: h } = e.currentTarget;
+            if (w && h) setSize(`${w} / ${h}`);
+          }}
           onWaiting={() => setLoading(true)}
           onPlaying={() => setLoading(false)}
           onPlay={(e) => {
@@ -102,7 +103,6 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
           }}
           onPause={() => {
             setLoading(false);
-            // لو وقف وهو ظاهر يبقى الزائر اللي وقّفه
             if (inView.current) userPaused.current = true;
           }}
           onVolumeChange={(e) => {
@@ -113,11 +113,7 @@ export default function VideoCard({ src, poster, label, ratio = "16/9" }) {
         />
       )}
       {loading && (
-        <span
-          role="status"
-          aria-label="Loading video"
-          className="pointer-events-none absolute inset-0 grid place-items-center bg-black/40"
-        >
+        <span role="status" aria-label="Loading video" className="pointer-events-none absolute inset-0 grid place-items-center bg-black/40">
           <span className="h-10 w-10 animate-spin rounded-full border-4 border-white/25 border-t-violet" />
         </span>
       )}
